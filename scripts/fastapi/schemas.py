@@ -1,4 +1,4 @@
-# scripts/fastapi/schemas.py
+# scripts/.venv/schemas.py
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, EmailStr

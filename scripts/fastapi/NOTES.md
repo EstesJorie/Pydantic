@@ -1,4 +1,4 @@
-# FastAPI
+from pwdlib import PasswordHash# FastAPI
 
 Python web-framework for creating APIs.
 
@@ -29,7 +29,7 @@ def home():
 Here we are returning a **dict** which FastAPI will automatically convert to a JSON response. We can run our FastAPI application via the FastAPI CLI:
 
 ```zsh
-uv run fastapi dev main.py
+uv run .venv dev main.py
 ```
 
 If you go to `localhost:8000/docs` you will see automatically generated Swagger UI documentation for your FastAPI application. You can also go to `localhost:8000/redoc` to get a more modern style API specification/documentation site.
@@ -1238,9 +1238,111 @@ will get their URLs prefixed with the assigned prefix, so when we left our route
 The tags help to organise our documentation page to create sections where our routes are located which can be expanded
 and collapsed.
 
+# JSON Web Tokens (JWT)
+
+Authentication is the act of identifying a user via their credentials. Once you are **authenicated**, you are granted two
+tokens; a refresh and an access token. The access token is a JSON Web Token that is used for authorisation which ensures
+that a user is permitted to access the resource/operation they are trying to access. JWT tokens are often provided in
+the header as a `bearer` token.
+
+A JWT token consists of three parts:
+* **Header** - contains metadata about the token such as the token type and the algorithm
+* **Payload** - contains the information about the token
+* **Signature** - the mechanism to ensure that the payload of the token can be trusted
+
+JWTs are not encrypted/decrypted but instead they are encoded via `Base64` which means that anyone can view and alter a
+JWT token:
+
+```mermaid
+flowchart LR
+    subgraph Encoded
+        EH["eyJhbGciOiJIUzI1NiJ9..."]
+        EP["eyJzdWIiOiIxMjM0NSJ9..."]
+        ES["SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"]
+    end
+
+    subgraph Decoded
+        DH["alg: HS256<br/>typ: JWT"]
+        DP["sub: 12345<br/>name: Alice<br/>exp: 1735689600"]
+        DS["Verification Only"]
+    end
+
+    EH --> DH
+    EP --> DP
+    ES --> DS
+```
+
+## Refresh Tokens
+
+JWTs should be _short-lived_ (i.e. 5 minutes) as they can provide elevated privileges. It should be noted that JWT tokens
+cannot be invalidated by the server once they have been issued. Once the token has expired, the user will request to
+refresh the token, this is the **refresh token**. This token is stored in the database alongside the user's id. Therefore,
+once a users JWT token has expired, they use the refresh token to request a new JWT token. Once, a new JWT token has been
+issued you then rotate the user's refresh token to stop this refresh token being intercepted and used to generate tokens.
+
+## Example JWT Token
+
+Below is an example of a JWT token
+
+### Header
+
+This header detail details the type of the token and algorithm used to create the JWT token
+
+```json
+{
+  "alg": "HS256",
+  "typ": "JWT"
+}
+```
+
+This gets encoded to:
+
+```json
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+```
+
+### Payload
+
+The payload contains the actual information about the token
+
+```json
+{
+  "iat": 1485137384,
+  "iss": "acme.com",
+  "sub": "29ac0c18-0b4a-42cf-82fc-03d570318a1d",
+  "applicationId": "79103734-97ab-4d1a-af37-e006d05d2952",
+  "roles": []
+}
+```
+
+Which gets encoded to:
+
+```json
+eyJpYXQiOjE0ODUxMzczODQsImlzcyI6ImFj
+bWUuY29tIiwic3ViIjoiMjlhYzBjMTgtMGI0
+YS00MmNmLTgyZmMtMDNkNTcwMzE4YTFkIiwi
+YXBwbGljYXRpb25JZCI6Ijc5MTAzNzM0LTk3
+YWItNGQxYS1hZjM3LWUwMDZkMDVkMjk1MiIs
+InJvbGVzIjpbXX0
+```
+
+### Signature
+
+The signature is the mechanism which ensures that the payload of the token can be authenicated and can be trusted.
+
+```json
+dqTl/KjAFRqmdpz7ZlFspWgo8Fkbp1Lzd8sd8ea66XM=
+```
+
+Which gets encoded to:
+
+```json
+uTekOEtlWN8C4wGNeL2C-HtI10OM8VKnDsW-WG4TSi0
+```
+
 # Authentication - Registration and Login with JWT
 
-Authentication answers the question of "_who are you?_" whereas authorisation denotes what you are allowed to do. To
+At its core, authentication answers the question of "_who are you?_" whereas authorisation denotes what you are allowed to do. To
 add authentication to our application we are going to need some new packages:
 
 * _**pwdlib[argon2]**_ = for password hashing
@@ -1323,3 +1425,81 @@ python -c "import secrets; print(secrets.token_hex(32))"
 
 You can then copy the generated key into your `.env` file and it is much safer than defining a seemingly _random_ secret
 key.
+> Note: It's very important that you do not push this env file to GitHub, add it to your gitignore!
+
+## Authentication Utilities
+
+We are going to create some authenication utilities in a new file called `auth.py` in the root of our FastAPI application.
+We are going to need some packages to be able to correctly set up our authentication:
+
+```python
+from datetime import UTC, datetime, timedelta
+
+import jwt
+from fastapi.security import OAuth2PasswordBearer
+from pwdlib import PasswordHash
+
+from config import settings
+```
+
+We will also need to define both our `password_hash` and `oauth2_scheme` variables. The `password_hash` variable will use
+the `PasswordHash` object to create a password hasher with Argon2 and some recommended settings for hashing passwords.
+
+```python
+password_hash = PasswordHash.recommended()
+```
+
+The `oauth2_scheme` allows us to extract the bearer token that is produced once a user successfully logins with their
+credentials. We need to ensure that our `tokenUrl` matches the login endpoint URL path otherwise this token extraction
+will fail.
+
+```python
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/users/token")
+```
+
+We are also going to need two password hashing functions; one to actually hash a password and the other to verify that a
+plaintext password matches a hashed one:
+
+```python
+def hash_password(password: str) -> str:
+    return password_hash.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return password_hash.verify(plain_password, hashed_password)
+```
+
+To create our JSON Web Token (*JWT*), we need to add a function to create the token:
+
+```python
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=settings.access_token_expire_minutes)
+
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, settings.secret_key.get_secret_value(), algorithm=settings.algorithm)
+
+    return encoded_jwt
+```
+
+This function takes a dictionary of data which is to be encoded into our token, and if an optional timedelta is provided
+appends it to the expiry of our new access token. We use the `jwt` library to create our token, we encode our data with
+the secret key from our `.env` file and the `HS256` algorithm we specified within our `Settings()` class returning the
+encoded JWT token at the end of the function.
+
+We also need a function to verify a created access token:
+
+```python
+def verify_access_token(token: str) -> str | None:
+    try:
+        payload = jwt.decode(token, settings.secret_key.get_secret_value(), algorithms=[settings.algorithm], options={"require": ["exp", "sub"]})
+    except jwt.InvalidTokenError:
+        return None
+    else:
+        return payload.get("sub")
+```
+
+This function verifies whether a provided JWT token is valid, and if so returns `user id` (the subject) if so. We also
+will raise an InvalidTokenError if a given JWT token is invalid.
